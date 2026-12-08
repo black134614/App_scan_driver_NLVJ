@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <base target="_top">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Chấm điểm chất lượng giao hàng</title>
+  <?!= include('styles'); ?>
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="logo">MiniStop</div>
+      <h1>CHẤM ĐIỂM CHẤT LƯỢNG GIAO HÀNG</h1>
+    </header>
+
+    <div id="loading" class="card center">
+      <div class="spinner"></div>
+      <p>Đang tải thông tin đơn hàng...</p>
+    </div>
+
+    <div id="error-view" class="card center hidden">
+      <div class="icon error-icon">!</div>
+      <h2>Không thể đánh giá</h2>
+      <p id="error-message"></p>
+    </div>
+
+    <div id="already-rated-view" class="card center hidden">
+      <div class="icon success-icon">✓</div>
+      <h2>Không thể đánh giá</h2>
+      <p id="already-rated-message">Thiết bị này đã gửi đánh giá.</p>
+      <p class="muted">Cảm ơn quý khách đã phản hồi!</p>
+    </div>
+
+    <div id="thank-you-view" class="card center hidden">
+      <div class="icon success-icon">✓</div>
+      <h2>Cảm ơn quý khách!</h2>
+      <p>Đánh giá của bạn đã được ghi nhận.</p>
+      <p class="score-display">Tổng điểm: <strong id="final-score">0</strong>/100</p>
+    </div>
+
+    <div id="store-picker-view" class="hidden">
+      <div class="card info-card">
+        <div class="info-row"><span>Mã NV:</span><strong id="pick-maNV">-</strong></div>
+        <div class="info-row"><span>Tên NV:</span><strong id="pick-tenNV">-</strong></div>
+        <div class="info-row"><span>Mã xe:</span><strong id="pick-vehicle">-</strong></div>
+        <div class="info-row"><span>Ngày xuất:</span><strong id="pick-date">-</strong></div>
+      </div>
+      <div class="card">
+        <label class="picker-label" for="store-select">Chọn cửa hàng để đánh giá</label>
+        <select id="store-select" class="store-select">
+          <option value="">-- Chọn cửa hàng --</option>
+        </select>
+        <p class="muted picker-hint">QR trên phiếu theo xe. Vui lòng chọn đúng cửa hàng đang nhận hàng.</p>
+        <button id="continue-store-btn" class="btn-primary" type="button" disabled>Tiếp tục</button>
+      </div>
+    </div>
+
+    <div id="form-view" class="hidden">
+      <div class="card info-card">
+        <div class="info-row"><span>Mã NV:</span><strong id="info-maNV">-</strong></div>
+        <div class="info-row"><span>Tên NV:</span><strong id="info-tenNV">-</strong></div>
+        <div class="info-row"><span>Cửa hàng:</span><strong id="info-store">-</strong></div>
+        <div class="info-row"><span>Mã xe:</span><strong id="info-vehicle">-</strong></div>
+        <div class="info-row"><span>Ngày xuất:</span><strong id="info-date">-</strong></div>
+      </div>
+
+      <div class="card">
+        <table class="score-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Tiêu chí</th>
+              <th>Điểm tối đa</th>
+              <th>Điểm thực tế</th>
+            </tr>
+          </thead>
+          <tbody id="criteria-body"></tbody>
+          <tfoot>
+            <tr class="total-row">
+              <td colspan="2"><strong>Tổng cộng</strong></td>
+              <td><strong>100</strong></td>
+              <td><strong id="total-score">0</strong></td>
+            </tr>
+          </tfoot>
+        </table>
+
+        <div class="feedback-section">
+          <label for="gop-y">Góp ý thêm (tùy chọn)</label>
+          <textarea id="gop-y" rows="3" maxlength="500" placeholder="Nhập góp ý của quý khách..."></textarea>
+        </div>
+
+        <button id="submit-btn" class="btn-primary" type="button">Gửi đánh giá</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    var URL_PARAMS = {
+      store: '<?= store ?>',
+      vehicle: '<?= vehicle ?>',
+      order: '<?= order ?>',
+      date: '<?= date ?>'
+    };
+
+    var CRITERIA = <?!= criteriaJson ?>;
+    var TOTAL_MAX = <?= totalMax ?>;
+    var SERVER_DEVICE_LOCK_EPOCH = <?!= deviceLockEpochJson ?>;
+    var orderContext = null;
+    var truckLanding = null;
+    var deviceId = null;
+    var clientIp = '';
+
+    document.addEventListener('DOMContentLoaded', init);
+
+    function init() {
+      syncDeviceLockEpoch(SERVER_DEVICE_LOCK_EPOCH);
+
+      Promise.all([
+        generateDeviceId(),
+        fetchClientIp()
+      ]).then(function(results) {
+        deviceId = results[0];
+        clientIp = results[1] || '';
+        loadOrderContext(URL_PARAMS.store, URL_PARAMS.order);
+      });
+    }
+
+    function fetchClientIp() {
+      return fetch('https://api.ipify.org?format=json', { method: 'GET' })
+        .then(function(res) { return res.json(); })
+        .then(function(data) { return data.ip || ''; })
+        .catch(function() { return ''; });
+    }
+
+    function syncDeviceLockEpoch(serverEpoch) {
+      serverEpoch = serverEpoch === null || serverEpoch === undefined ? '' : String(serverEpoch);
+      if (!serverEpoch) {
+        return;
+      }
+      var stored = localStorage.getItem('ms_device_lock_epoch');
+      if (stored === serverEpoch) {
+        return;
+      }
+      clearLocalRatingLocks_();
+      localStorage.setItem('ms_device_lock_epoch', serverEpoch);
+    }
+
+    function clearLocalRatingLocksForOrder_(result) {
+      if (!result || !result.storageKeyOrder) {
+        return;
+      }
+      localStorage.removeItem(result.storageKeyOrder);
+    }
+
+    function clearLocalRatingLocks_() {
+      var keysToRemove = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var key = localStorage.key(i);
+        if (key.indexOf('ms_rated_') === 0) {
+          keysToRemove.push(key);
+        }
+      }
+      keysToRemove.forEach(function (key) {
+        localStorage.removeItem(key);
+      });
+      localStorage.removeItem('ms_device_has_rated');
+    }
+
+    function generateDeviceId() {
+      var stored = localStorage.getItem('ms_device_id');
+      if (stored) {
+        return Promise.resolve(stored);
+      }
+
+      var components = [
+        navigator.userAgent,
+        navigator.language,
+        screen.width + 'x' + screen.height,
+        screen.colorDepth,
+        new Date().getTimezoneOffset(),
+        navigator.hardwareConcurrency || 0,
+        navigator.platform || ''
+      ].join('|');
+
+      return sha256(components).then(function(hash) {
+        localStorage.setItem('ms_device_id', hash);
+        return hash;
+      });
+    }
+
+    function sha256(message) {
+      var msgBuffer = new TextEncoder().encode(message);
+      return crypto.subtle.digest('SHA-256', msgBuffer).then(function(hashBuffer) {
+        var hashArray = Array.from(new Uint8Array(hashBuffer));
+        return hashArray.map(function(b) {
+          return b.toString(16).padStart(2, '0');
+        }).join('');
+      });
+    }
+
+    function loadOrderContext(store, order) {
+      show('loading');
+      hide('error-view');
+      hide('store-picker-view');
+      hide('form-view');
+
+      google.script.run
+        .withSuccessHandler(handleContextLoaded)
+        .withFailureHandler(handleError)
+        .getOrderContext(
+          store || '',
+          URL_PARAMS.vehicle,
+          order || '',
+          deviceId,
+          clientIp,
+          URL_PARAMS.date
+        );
+    }
+
+    function handleContextLoaded(result) {
+      hide('loading');
+
+      if (!result || !result.success) {
+        showError(result ? result.error : 'Không thể tải dữ liệu.');
+        return;
+      }
+
+      syncDeviceLockEpoch(result.deviceLockEpoch);
+
+      if (result.mode === 'pickStore') {
+        truckLanding = result;
+        showStorePicker(result);
+        return;
+      }
+
+      orderContext = result;
+
+      if (result.alreadyRated) {
+        showAlreadyRated(result.blockMessage || 'Thiết bị này đã gửi đánh giá.');
+        return;
+      }
+
+      clearLocalRatingLocks_();
+      populateForm(result);
+      show('form-view');
+    }
+
+    function showStorePicker(result) {
+      document.getElementById('pick-maNV').textContent = (result.driver && result.driver.maNV) || '-';
+      document.getElementById('pick-tenNV').textContent = (result.driver && result.driver.tenNV) || '-';
+      document.getElementById('pick-vehicle').textContent = result.vehicle || URL_PARAMS.vehicle || '-';
+      document.getElementById('pick-date').textContent = formatDate(result.date || URL_PARAMS.date);
+
+      var select = document.getElementById('store-select');
+      select.innerHTML = '<option value="">-- Chọn cửa hàng --</option>';
+      (result.stores || []).forEach(function(item) {
+        var opt = document.createElement('option');
+        opt.value = item.maCuaHang;
+        opt.setAttribute('data-madon', item.maDon || '');
+        var label = item.maCuaHang;
+        if (item.tenCuaHang) {
+          label += ' — ' + item.tenCuaHang;
+        }
+        opt.textContent = label;
+        select.appendChild(opt);
+      });
+
+      var btn = document.getElementById('continue-store-btn');
+      btn.disabled = true;
+      select.onchange = function() {
+        btn.disabled = !select.value;
+      };
+      btn.onclick = function() {
+        var selected = select.options[select.selectedIndex];
+        if (!selected || !selected.value) {
+          return;
+        }
+        var maDon = selected.getAttribute('data-madon') || '';
+        loadOrderContext(selected.value, maDon);
+      };
+
+      show('store-picker-view');
+    }
+
+    function populateForm(result) {
+      document.getElementById('info-maNV').textContent = result.driver.maNV || '-';
+      document.getElementById('info-tenNV').textContent = result.driver.tenNV || '-';
+      document.getElementById('info-store').textContent =
+        (result.order.tenCuaHang || '') + ' (' + result.order.maCuaHang + ')';
+      document.getElementById('info-vehicle').textContent = result.order.maXe;
+      document.getElementById('info-date').textContent = formatDate(result.order.ngayXuat);
+
+      var tbody = document.getElementById('criteria-body');
+      tbody.innerHTML = '';
+
+      CRITERIA.forEach(function(criterion, index) {
+        var tr = document.createElement('tr');
+        tr.innerHTML =
+          '<td>' + (index + 1) + '</td>' +
+          '<td>' + criterion.label + '</td>' +
+          '<td class="max-score">' + criterion.max + '</td>' +
+          '<td>' +
+            '<div class="score-input-group">' +
+              '<input type="range" min="0" max="' + criterion.max + '" value="' + criterion.max + '" ' +
+                'data-key="' + criterion.key + '" class="score-slider">' +
+              '<input type="number" min="0" max="' + criterion.max + '" value="' + criterion.max + '" ' +
+                'data-key="' + criterion.key + '" class="score-number">' +
+            '</div>' +
+          '</td>';
+        tbody.appendChild(tr);
+      });
+
+      tbody.querySelectorAll('.score-slider').forEach(function(slider) {
+        slider.addEventListener('input', function() {
+          syncScoreInput(slider);
+          updateTotal();
+        });
+      });
+
+      tbody.querySelectorAll('.score-number').forEach(function(input) {
+        input.addEventListener('input', function() {
+          syncScoreInput(input);
+          updateTotal();
+        });
+      });
+
+      updateTotal();
+
+      document.getElementById('submit-btn').addEventListener('click', submitRating);
+    }
+
+    function syncScoreInput(el) {
+      var key = el.getAttribute('data-key');
+      var slider = document.querySelector('.score-slider[data-key="' + key + '"]');
+      var number = document.querySelector('.score-number[data-key="' + key + '"]');
+      var max = Number(slider.max);
+      var value = Math.min(max, Math.max(0, Number(el.value) || 0));
+
+      slider.value = value;
+      number.value = value;
+    }
+
+    function updateTotal() {
+      var total = 0;
+      document.querySelectorAll('.score-number').forEach(function(input) {
+        total += Number(input.value) || 0;
+      });
+      document.getElementById('total-score').textContent = total;
+    }
+
+    function submitRating() {
+      var btn = document.getElementById('submit-btn');
+      btn.disabled = true;
+      btn.textContent = 'Đang gửi...';
+
+      var scores = {};
+      document.querySelectorAll('.score-number').forEach(function(input) {
+        scores[input.getAttribute('data-key')] = Number(input.value);
+      });
+
+      var payload = {
+        maDon: orderContext.order.maDon,
+        deviceId: deviceId,
+        clientIp: clientIp,
+        scores: scores,
+        gopY: document.getElementById('gop-y').value.trim()
+      };
+
+      google.script.run
+        .withSuccessHandler(handleSubmitResult)
+        .withFailureHandler(function(err) {
+          btn.disabled = false;
+          btn.textContent = 'Gửi đánh giá';
+          alert('Lỗi: ' + err.message);
+        })
+        .submitRating(payload);
+    }
+
+    function handleSubmitResult(result) {
+      if (!result || !result.success) {
+        document.getElementById('submit-btn').disabled = false;
+        document.getElementById('submit-btn').textContent = 'Gửi đánh giá';
+        alert(result ? result.error : 'Gửi thất bại.');
+        return;
+      }
+
+      localStorage.setItem(result.storageKeyOrder, '1');
+      if (result.deviceLockEpoch) {
+        localStorage.setItem('ms_device_lock_epoch', String(result.deviceLockEpoch));
+      }
+      document.getElementById('final-score').textContent = result.totalScore;
+      hide('form-view');
+      show('thank-you-view');
+    }
+
+    function markDeviceBlockedLocally(result) {
+      if (result && result.storageKeyOrder) {
+        localStorage.setItem(result.storageKeyOrder, '1');
+      }
+    }
+
+    function showAlreadyRated(message) {
+      document.getElementById('already-rated-message').textContent = message;
+      show('already-rated-view');
+    }
+
+    function handleError(err) {
+      hide('loading');
+      showError(err.message || 'Lỗi kết nối server.');
+    }
+
+    function showError(message) {
+      document.getElementById('error-message').textContent = message;
+      show('error-view');
+    }
+
+    function show(id) {
+      document.getElementById(id).classList.remove('hidden');
+    }
+
+    function hide(id) {
+      document.getElementById(id).classList.add('hidden');
+    }
+
+    function formatDate(dateStr) {
+      if (!dateStr) return '-';
+      var parts = dateStr.split('-');
+      if (parts.length === 3) {
+        return parts[2] + '/' + parts[1] + '/' + parts[0];
+      }
+      return dateStr;
+    }
+  </script>
+</body>
+</html>
